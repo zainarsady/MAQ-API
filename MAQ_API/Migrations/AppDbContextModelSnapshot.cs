@@ -354,9 +354,15 @@ namespace MAQ_API.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("varchar(100)");
 
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("datetime(6)");
+
                     b.Property<string>("ICNumber")
                         .HasMaxLength(20)
                         .HasColumnType("varchar(20)");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("tinyint(1)");
 
                     b.HasKey("TempahanRamadanId");
 
@@ -375,7 +381,8 @@ namespace MAQ_API.Migrations
                             ContactNumber = "0123456789",
                             CreatedAt = new DateTime(2026, 10, 1, 0, 0, 0, 0, DateTimeKind.Utc),
                             CustomerName = "Ahmad bin Ali",
-                            ICNumber = "900101-10-1234"
+                            ICNumber = "900101-10-1234",
+                            IsDeleted = false
                         },
                         new
                         {
@@ -387,7 +394,8 @@ namespace MAQ_API.Migrations
                             ContactNumber = "0198765432",
                             CreatedAt = new DateTime(2026, 10, 1, 0, 0, 0, 0, DateTimeKind.Utc),
                             CustomerName = "Siti binti Hassan",
-                            ICNumber = "850505-14-5678"
+                            ICNumber = "850505-14-5678",
+                            IsDeleted = false
                         });
                 });
 

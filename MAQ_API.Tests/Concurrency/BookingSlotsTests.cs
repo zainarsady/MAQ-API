@@ -79,7 +79,7 @@ public class BookingSlotsTests(ApiFixture fx) : IClassFixture<ApiFixture>
         var d = Base.AddDays(3);
         await ResetAsync(d);
         await SeedAsync(d, 10, PaymentStatus.Paid);
-        await SeedAsync(d, 7, PaymentStatus.Pending); // unpaid slots still count toward the cap
+        await SeedAsync(d, 7, PaymentStatus.Pending); // a fresh Pending payment still holds its slots
 
         var five = await PostAsync(d, 5 * Slot);
         Assert.Equal(HttpStatusCode.Conflict, five.StatusCode);
@@ -169,6 +169,54 @@ public class BookingSlotsTests(ApiFixture fx) : IClassFixture<ApiFixture>
         }
     }
 
+    private static readonly TimeSpan Stale = TimeSpan.FromMinutes(TempahanRamadanService.PendingHoldMinutes + 5);
+
+    [Fact]
+    public async Task StalePending_Failed_AndOldUnpaidBookings_DoNotHoldSlots()
+    {
+        var d = Base.AddDays(20);
+        await ResetAsync(d);
+        await SeedAsync(d, 7, Stale, PaymentStatus.Pending);  // abandoned payment
+        await SeedAsync(d, 7, Stale, PaymentStatus.Failed);   // failed payment
+        await SeedAsync(d, 6, Stale);                         // old booking, never paid
+
+        Assert.Equal(HttpStatusCode.Created, (await PostAsync(d, Max * Slot)).StatusCode);
+    }
+
+    [Fact]
+    public async Task FreshPendingAndFreshUnpaidBookings_StillHoldSlots()
+    {
+        var d = Base.AddDays(21);
+        await ResetAsync(d);
+        await SeedAsync(d, 10, PaymentStatus.Pending);
+        await SeedAsync(d, 10);                               // just created, payment not started yet
+
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(d, Slot)).StatusCode);
+    }
+
+    [Fact]
+    public async Task SoftDelete_FreesSlots_KeepsRowAndPayments()
+    {
+        var d = Base.AddDays(22);
+        await ResetAsync(d);
+        var id = (await SeedAsync(d, 19, PaymentStatus.Paid)).Single();
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(d, 2 * Slot)).StatusCode);
+
+        var admin = fx.CreateAdminClient();
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync($"/api/TempahanRamadan/{id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.DeleteAsync($"/api/TempahanRamadan/{id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync($"/api/TempahanRamadan/{id}")).StatusCode);
+        Assert.Equal(0, (await AvailabilityAsync(d)).Booked);
+        Assert.Equal(HttpStatusCode.Created, (await PostAsync(d, Max * Slot)).StatusCode);
+
+        using var scope = fx.Factory.Services.CreateScope();
+        var db = Db(scope);
+        var row = await db.TempahanRamadans.IgnoreQueryFilters().SingleAsync(t => t.TempahanRamadanId == id);
+        Assert.True(row.IsDeleted);
+        Assert.NotNull(row.DeletedAt);
+        Assert.Equal(1, await db.Payments.CountAsync(p => p.TempahanRamadanId == id));
+    }
+
     // ---------- helpers ----------
 
     private static TempahanRamadanRequest Request(DateOnly d, decimal amount) =>
@@ -190,9 +238,9 @@ public class BookingSlotsTests(ApiFixture fx) : IClassFixture<ApiFixture>
     {
         using var scope = fx.Factory.Services.CreateScope();
         var db = Db(scope);
-        var ids = await db.TempahanRamadans.Where(t => t.BookedDate == d).Select(t => t.TempahanRamadanId).ToListAsync();
+        var ids = await db.TempahanRamadans.IgnoreQueryFilters().Where(t => t.BookedDate == d).Select(t => t.TempahanRamadanId).ToListAsync();
         await db.Payments.Where(p => p.TempahanRamadanId != null && ids.Contains(p.TempahanRamadanId.Value)).ExecuteDeleteAsync();
-        await db.TempahanRamadans.Where(t => t.BookedDate == d).ExecuteDeleteAsync();
+        await db.TempahanRamadans.IgnoreQueryFilters().Where(t => t.BookedDate == d).ExecuteDeleteAsync();
     }
 
     private async Task<int> CountRowsAsync(DateOnly d)
@@ -202,11 +250,15 @@ public class BookingSlotsTests(ApiFixture fx) : IClassFixture<ApiFixture>
     }
 
     /// <summary>Inserts one booking of <paramref name="slots"/> slots with one payment row per given status.</summary>
-    private async Task<List<int>> SeedAsync(DateOnly d, int slots, params PaymentStatus[] payments)
+    private Task<List<int>> SeedAsync(DateOnly d, int slots, params PaymentStatus[] payments) =>
+        SeedAsync(d, slots, TimeSpan.Zero, payments);
+
+    /// <summary>Same, with the booking and its payments created <paramref name="age"/> ago.</summary>
+    private async Task<List<int>> SeedAsync(DateOnly d, int slots, TimeSpan age, params PaymentStatus[] payments)
     {
         using var scope = fx.Factory.Services.CreateScope();
         var db = Db(scope);
-        var now = DateTime.UtcNow;
+        var now = DateTime.UtcNow - age;
         var booking = new TempahanRamadan
         {
             BookedDate = d, CustomerName = "Seed", ContactNumber = "0123456789", ICNumber = "900101-10-1234",

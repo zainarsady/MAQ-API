@@ -59,6 +59,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
         var entity = modelBuilder.Entity<TempahanRamadan>();
 
         entity.HasIndex(t => t.BookedDate);
+        entity.HasQueryFilter(t => !t.IsDeleted);
 
         entity.HasData(
             new TempahanRamadan

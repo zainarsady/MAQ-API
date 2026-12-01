@@ -215,7 +215,7 @@ public class LastSlotRaceTests(ApiFixture fx, ITestOutputHelper output) : IClass
         using var scope = fx.Factory.Services.CreateScope();
         var db = Db(scope);
         await db.Payments.ExecuteDeleteAsync();
-        await db.TempahanRamadans.Where(t => t.BookedDate == Date).ExecuteDeleteAsync();
+        await db.TempahanRamadans.IgnoreQueryFilters().Where(t => t.BookedDate == Date).ExecuteDeleteAsync();
     }
 
     /// <summary>Inserts paid and unpaid bookings for <see cref="Date"/>; returns the unpaid booking ids.</summary>

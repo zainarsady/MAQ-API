@@ -14,6 +14,8 @@ public class TempahanRamadanService(AppDbContext db) : ITempahanRamadanService
     public const int SlotPrice = 300;
     /// <summary>TEMPORARY test amount for the test button. Counts as 0 slots (2 / 300 truncates to 0), so it never uses capacity. Remove before go-live.</summary>
     public const decimal TestAmount = 2m;
+    /// <summary>How long a Pending payment (or a booking with no payment yet) keeps holding its slots.</summary>
+    public const int PendingHoldMinutes = 30;
 
     public async Task<List<TempahanRamadanResponse>> GetAllAsync()
     {
@@ -125,7 +127,8 @@ public class TempahanRamadanService(AppDbContext db) : ITempahanRamadanService
         var booking = await db.TempahanRamadans.FindAsync(id);
         if (booking is null) return false;
 
-        db.TempahanRamadans.Remove(booking);
+        booking.IsDeleted = true;
+        booking.DeletedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
         return true;
     }
@@ -202,15 +205,22 @@ public class TempahanRamadanService(AppDbContext db) : ITempahanRamadanService
     }
 
     /// <summary>
-    /// Counts slots of ALL existing bookings on the date (paid or not, so pending payments cannot cause
-    /// overbooking) plus the slots in this request. The calendar shows paid slots only.
+    /// Counts slots of bookings that are holding them (soft-deleted bookings are excluded by the query filter):
+    /// Paid, or Pending / not yet paid but created within <see cref="PendingHoldMinutes"/>. Unpaid or failed
+    /// bookings stop holding slots after that. Adds the slots in this request.
     /// </summary>
     private async Task EnsureRulesAsync(TempahanRamadanRequest request, int excludeId)
     {
         var date = request.BookedDate!.Value;
+        var holdSince = DateTime.UtcNow.AddMinutes(-PendingHoldMinutes);
 
         var used = await db.TempahanRamadans
             .Where(t => t.BookedDate == date && t.TempahanRamadanId != excludeId)
+            .Where(t =>
+                db.Payments.Any(p => p.TempahanRamadanId == t.TempahanRamadanId &&
+                    (p.Status == PaymentStatus.Paid ||
+                     (p.Status == PaymentStatus.Pending && p.CreatedAt >= holdSince)))
+                || (t.CreatedAt >= holdSince && !db.Payments.Any(p => p.TempahanRamadanId == t.TempahanRamadanId)))
             .SumAsync(t => (int)(t.Amount / SlotPrice));
         var requested = (int)(request.Amount / SlotPrice);
 

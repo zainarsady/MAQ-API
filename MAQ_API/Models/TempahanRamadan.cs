@@ -31,4 +31,8 @@ public class TempahanRamadan
     public decimal Amount { get; set; }
 
     public DateTime CreatedAt { get; set; }
+
+    /// <summary>Soft delete: hidden from every query by a global filter; the row and its payments are kept.</summary>
+    public bool IsDeleted { get; set; }
+    public DateTime? DeletedAt { get; set; }
 }

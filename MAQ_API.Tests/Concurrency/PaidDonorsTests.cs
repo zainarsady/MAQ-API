@@ -119,9 +119,9 @@ public class PaidDonorsTests(ApiFixture fx) : IClassFixture<ApiFixture>
     {
         using var scope = fx.Factory.Services.CreateScope();
         var db = Db(scope);
-        var ids = await db.TempahanRamadans.Where(t => t.BookedDate == d).Select(t => t.TempahanRamadanId).ToListAsync();
+        var ids = await db.TempahanRamadans.IgnoreQueryFilters().Where(t => t.BookedDate == d).Select(t => t.TempahanRamadanId).ToListAsync();
         await db.Payments.Where(p => p.TempahanRamadanId != null && ids.Contains(p.TempahanRamadanId.Value)).ExecuteDeleteAsync();
-        await db.TempahanRamadans.Where(t => t.BookedDate == d).ExecuteDeleteAsync();
+        await db.TempahanRamadans.IgnoreQueryFilters().Where(t => t.BookedDate == d).ExecuteDeleteAsync();
     }
 
     /// <summary>Inserts one booking with one payment row per given status (none when empty).</summary>
