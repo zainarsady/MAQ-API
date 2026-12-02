@@ -11,5 +11,6 @@ public interface ITempahanRamadanService
     Task<TempahanRamadan> CreateAsync(TempahanRamadanRequest request);
     Task<TempahanRamadan?> UpdateAsync(int id, TempahanRamadanRequest request);
     Task<bool> DeleteAsync(int id);
+    Task<TempahanRamadanResponse?> MarkPaidAsync(int id, ManualPaymentRequest request, string? adminName);
     Task<List<DateAvailabilityResponse>> GetAvailabilityAsync(DateOnly? from, DateOnly? to);
 }

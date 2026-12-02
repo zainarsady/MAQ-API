@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace MAQ_API.Services;
 
-public class TempahanRamadanService(AppDbContext db) : ITempahanRamadanService
+public class TempahanRamadanService(AppDbContext db, IFinanceService finance) : ITempahanRamadanService
 {
     /// <summary>Slots (not booking rows) available per date.</summary>
     public const int MaxBookingsPerDay = 20;
@@ -97,7 +97,7 @@ public class TempahanRamadanService(AppDbContext db) : ITempahanRamadanService
     {
         return await WithDateLockAsync(request.BookedDate!.Value, async () =>
         {
-            await EnsureRulesAsync(request, 0);
+            await EnsureRulesAsync(request.BookedDate!.Value, (int)(request.Amount / SlotPrice), 0);
 
             var booking = new TempahanRamadan { CreatedAt = DateTime.UtcNow };
             Apply(booking, request);
@@ -114,11 +114,61 @@ public class TempahanRamadanService(AppDbContext db) : ITempahanRamadanService
 
         return await WithDateLockAsync(request.BookedDate!.Value, async () =>
         {
-            await EnsureRulesAsync(request, id);
+            await EnsureRulesAsync(request.BookedDate!.Value, (int)(request.Amount / SlotPrice), id);
 
             Apply(booking, request);
             await SaveAsync();
             return booking;
+        });
+    }
+
+    /// <summary>
+    /// Admin records an offline payment: inserts a Paid <see cref="Payment"/> (never touched by the Herepay
+    /// callback, which matches on its own PaymentCode) and the matching ledger row in one transaction.
+    /// Returns null when the booking does not exist.
+    /// </summary>
+    public async Task<TempahanRamadanResponse?> MarkPaidAsync(int id, ManualPaymentRequest request, string? adminName)
+    {
+        var booking = await db.TempahanRamadans.FindAsync(id);
+        if (booking is null) return null;
+
+        return await WithDateLockAsync(booking.BookedDate, async () =>
+        {
+            if (await db.Payments.AnyAsync(p =>
+                    p.TempahanRamadanId == id && p.Status == PaymentStatus.Paid))
+                throw new PaymentNotAllowedException("This booking has already been paid.");
+
+            await EnsureRulesAsync(booking.BookedDate, (int)(booking.Amount / SlotPrice), id);
+
+            var now = DateTime.UtcNow;
+            var payment = new Payment
+            {
+                TempahanRamadanId = id,
+                PaymentCode = $"MANUAL-{now:yyyyMMddHHmmss}-{Guid.NewGuid():N}"[..30],
+                Amount = booking.Amount,
+                Description = $"Tempahan Ramadan {booking.BookedDate:yyyy-MM-dd}",
+                PayerName = booking.CustomerName,
+                PayerEmail = "",
+                PayerPhone = new string(booking.ContactNumber.Where(char.IsDigit).Take(15).ToArray()),
+                BankPrefix = "MANUAL",
+                PaymentMethod = request.PaymentMethod,
+                ReferenceCode = request.Reference,
+                Status = PaymentStatus.Paid,
+                StatusMessage = $"Marked paid manually by {adminName ?? "admin"}",
+                CreatedAt = now,
+                UpdatedAt = now,
+                PaidAt = now,
+            };
+
+            await using var tx = await db.Database.BeginTransactionAsync();
+            db.Payments.Add(payment);
+            await db.SaveChangesAsync();
+            if (booking.Amount > 0)
+                await finance.RecordIncomeAsync(booking.Amount, FinanceCategory.TempahanRamadan,
+                    FinanceSource.Manual, payment.Description, payment.Id);
+            await tx.CommitAsync();
+
+            return TempahanRamadanResponse.From(booking, PaymentStatus.Paid);
         });
     }
 
@@ -209,9 +259,8 @@ public class TempahanRamadanService(AppDbContext db) : ITempahanRamadanService
     /// Paid, or Pending / not yet paid but created within <see cref="PendingHoldMinutes"/>. Unpaid or failed
     /// bookings stop holding slots after that. Adds the slots in this request.
     /// </summary>
-    private async Task EnsureRulesAsync(TempahanRamadanRequest request, int excludeId)
+    private async Task EnsureRulesAsync(DateOnly date, int requested, int excludeId)
     {
-        var date = request.BookedDate!.Value;
         var holdSince = DateTime.UtcNow.AddMinutes(-PendingHoldMinutes);
 
         var used = await db.TempahanRamadans
@@ -222,7 +271,6 @@ public class TempahanRamadanService(AppDbContext db) : ITempahanRamadanService
                      (p.Status == PaymentStatus.Pending && p.CreatedAt >= holdSince)))
                 || (t.CreatedAt >= holdSince && !db.Payments.Any(p => p.TempahanRamadanId == t.TempahanRamadanId)))
             .SumAsync(t => (int)(t.Amount / SlotPrice));
-        var requested = (int)(request.Amount / SlotPrice);
 
         if (used + requested > MaxBookingsPerDay)
             throw new DailyLimitReachedException(MaxBookingsPerDay, Math.Max(0, MaxBookingsPerDay - used));

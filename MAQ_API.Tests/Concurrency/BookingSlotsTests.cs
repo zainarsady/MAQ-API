@@ -217,6 +217,69 @@ public class BookingSlotsTests(ApiFixture fx) : IClassFixture<ApiFixture>
         Assert.Equal(1, await db.Payments.CountAsync(p => p.TempahanRamadanId == id));
     }
 
+    [Fact]
+    public async Task MarkPaid_MakesBookingPaid_AndWritesLedgerOnce()
+    {
+        var d = Base.AddDays(23);
+        await ResetAsync(d);
+        var id = (await SeedAsync(d, 3)).Single(); // booking with no payment yet
+        var admin = fx.CreateAdminClient();
+        var body = new ManualPaymentRequest("Cash", "RCPT-1");
+
+        var res = await admin.PostAsJsonAsync($"/api/TempahanRamadan/{id}/mark-paid", body);
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var json = await res.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        Assert.Equal("Paid", json.GetProperty("paymentStatus").GetString());
+
+        Assert.Equal(3, (await AvailabilityAsync(d)).Booked);
+        var donors = await _client.GetFromJsonAsync<List<DonorResponse>>($"/api/TempahanRamadan/donors?date={d:yyyy-MM-dd}");
+        Assert.Contains(donors!, x => x.Id == id.ToString());
+
+        using (var scope = fx.Factory.Services.CreateScope())
+        {
+            var db = Db(scope);
+            var payment = await db.Payments.SingleAsync(p => p.TempahanRamadanId == id);
+            Assert.Equal((PaymentStatus.Paid, "Cash", "RCPT-1"), (payment.Status, payment.PaymentMethod, payment.ReferenceCode));
+            var ledger = await db.FinancialTransactions.SingleAsync(t => t.PaymentId == payment.Id);
+            Assert.Equal((FinanceSource.Manual, 3 * Slot), (ledger.Source, ledger.Amount));
+        }
+
+        var again = await admin.PostAsJsonAsync($"/api/TempahanRamadan/{id}/mark-paid", body);
+        Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
+        using var scope2 = fx.Factory.Services.CreateScope();
+        Assert.Equal(1, await Db(scope2).Payments.CountAsync(p => p.TempahanRamadanId == id));
+    }
+
+    [Fact]
+    public async Task MarkPaid_Is409_WhenTheDayFilledUpMeanwhile()
+    {
+        var d = Base.AddDays(24);
+        await ResetAsync(d);
+        var id = (await SeedAsync(d, 5, Stale)).Single(); // old unpaid booking, no longer holds its slots
+        await SeedAsync(d, 17, PaymentStatus.Paid);
+        var admin = fx.CreateAdminClient();
+
+        var res = await admin.PostAsJsonAsync($"/api/TempahanRamadan/{id}/mark-paid", new ManualPaymentRequest("Cash", null));
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        Assert.Equal(17, (await AvailabilityAsync(d)).Booked);
+    }
+
+    [Fact]
+    public async Task MarkPaid_Is404ForUnknownOrDeleted_AndNeedsAdmin()
+    {
+        var d = Base.AddDays(25);
+        await ResetAsync(d);
+        var id = (await SeedAsync(d, 1)).Single();
+        var admin = fx.CreateAdminClient();
+        var body = new ManualPaymentRequest("Cash", null);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.PostAsJsonAsync($"/api/TempahanRamadan/{id}/mark-paid", body)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.PostAsJsonAsync("/api/TempahanRamadan/999999999/mark-paid", body)).StatusCode);
+
+        await admin.DeleteAsync($"/api/TempahanRamadan/{id}");
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.PostAsJsonAsync($"/api/TempahanRamadan/{id}/mark-paid", body)).StatusCode);
+    }
+
     // ---------- helpers ----------
 
     private static TempahanRamadanRequest Request(DateOnly d, decimal amount) =>

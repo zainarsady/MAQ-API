@@ -79,6 +79,22 @@ public class TempahanRamadanController(ITempahanRamadanService service) : Contro
         }
     }
 
+    /// <summary>Admin records an offline payment (cash, bank transfer) so the booking counts as Paid.</summary>
+    [HttpPost("{id:int}/mark-paid")]
+    [Authorize(Roles = Roles.Admin)]
+    public async Task<ActionResult<TempahanRamadanResponse>> MarkPaid(int id, ManualPaymentRequest request)
+    {
+        try
+        {
+            var booking = await service.MarkPaidAsync(id, request, User.Identity?.Name);
+            return booking is null ? NotFound() : Ok(booking);
+        }
+        catch (Exception ex) when (ex is DailyLimitReachedException or PaymentNotAllowedException)
+        {
+            return Conflict(new ProblemDetails { Title = "Booking conflict", Detail = ex.Message, Status = 409 });
+        }
+    }
+
     [HttpDelete("{id:int}")]
     [Authorize(Roles = Roles.Admin)]
     public async Task<IActionResult> DeleteTempahanRamadan(int id) =>
